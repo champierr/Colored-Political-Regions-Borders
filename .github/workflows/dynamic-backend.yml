@@ -1,0 +1,28 @@
+name: Dynamic map backend
+on:
+  push:
+    branches: [feature/dynamic-map-data]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test BVH against exhaustive search
+        run: |
+          g++ -std=c++17 -Wall -Wextra -O2 native/test_map_data.cpp -o /tmp/test-map
+          /tmp/test-map
+      - name: Install x86 cross compiler
+        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-i686
+      - name: Build transparent D3DX bridge
+        run: |
+          mkdir -p patcher/runtime
+          i686-w64-mingw32-g++-win32 -std=c++17 -O2 -Wall -Wextra -shared -static-libgcc -static-libstdc++ -Inative native/proxy.cpp native/effect_proxy.cpp native/d3dx9_42.def -o patcher/runtime/d3dx9_42.dll -Wl,--kill-at
+          sha256sum patcher/runtime/d3dx9_42.dll > patcher/runtime/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cprb-dynamic-runtime-x86-experimental
+          path: patcher/runtime/

@@ -45,9 +45,13 @@ def main():
   with open(version_file, "w", encoding="utf-8") as f:
     f.write(VERSION_INFO.format(nums=nums, version=version, name=NAME))
   shaders, icon = os.path.join(PATCHER, "shaders"), os.path.join(PATCHER, "cprb.ico")
+  runtime = os.path.join(PATCHER, "runtime")
+  if not os.path.isfile(os.path.join(runtime, "d3dx9_42.dll")):
+    sys.exit("Build/download the x86 runtime first; the patcher must install it automatically.")
   command = [python, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed", "--noupx",
              "--name", NAME, "--icon", icon, "--version-file", version_file,
              "--add-data", shaders + os.pathsep + "shaders", "--add-data", icon + os.pathsep + ".",
+             "--add-data", runtime + os.pathsep + "runtime",
              "--distpath", os.path.join(PATCHER, "dist"), "--workpath", build, "--specpath", build,
              os.path.join(PATCHER, "cprb_gui.py")]
   with open(os.path.join(PATCHER, "build_log.txt"), "w", encoding="utf-8") as log:

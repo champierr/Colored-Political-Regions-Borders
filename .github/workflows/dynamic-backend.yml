@@ -1,0 +1,77 @@
+name: Dynamic map backend
+on:
+  push:
+    branches: [feature/dynamic-map-data]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test patcher and transactional backups
+        run: python3 -m unittest discover -s tests -v
+      - name: Test BVH against exhaustive search
+        run: |
+          g++ -std=c++17 -Wall -Wextra -O2 native/test_map_data.cpp -o /tmp/test-map
+          /tmp/test-map
+      - name: Install x86 cross compiler
+        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-i686
+      - name: Build transparent D3DX bridge
+        run: |
+          mkdir -p patcher/runtime
+          i686-w64-mingw32-g++-win32 -std=c++17 -O2 -Wall -Wextra -shared -static-libgcc -static-libstdc++ -Inative native/proxy.cpp native/effect_proxy.cpp native/d3dx9_42.def -o patcher/runtime/d3dx9_42.dll -Wl,--kill-at
+          sha256sum patcher/runtime/d3dx9_42.dll > patcher/runtime/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cprb-dynamic-runtime-x86-experimental
+          path: patcher/runtime/
+  windows-package:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: cprb-dynamic-runtime-x86-experimental
+          path: patcher/runtime/
+      - name: Compile D3D9 effects
+        run: python tools/build_shaders.py
+      - name: Test installer, effects and legacy upgrade
+        run: |
+          python -m unittest discover -s tests -v
+          python tools/test_legacy_upgrade.py
+      - name: Build PyInstaller bootloader from source
+        shell: pwsh
+        run: |
+          $buildRoot = Join-Path $env:RUNNER_TEMP 'cprb-pyinstaller'
+          New-Item -ItemType Directory -Force $buildRoot | Out-Null
+          python -m pip download pyinstaller==6.16.0 --no-binary=:all: --no-deps -d $buildRoot
+          if ($LASTEXITCODE -ne 0) { throw 'PyInstaller source download failed' }
+          $archive = Get-ChildItem -LiteralPath $buildRoot -Filter '*.tar.gz' | Select-Object -First 1
+          tar -xf $archive.FullName -C $buildRoot
+          $source = Join-Path $buildRoot 'pyinstaller-6.16.0'
+          Push-Location (Join-Path $source 'bootloader')
+          python waf all --target-arch=64bit
+          if ($LASTEXITCODE -ne 0) { throw 'Bootloader compilation failed' }
+          Pop-Location
+          python -m pip install $source
+          if ($LASTEXITCODE -ne 0) { throw 'PyInstaller installation failed' }
+      - name: Build experimental patcher with bundled runtime
+        run: python tools/build_exe.py
+      - name: Record hashes and package upgrade instructions
+        shell: pwsh
+        run: |
+          Copy-Item docs/store/UPGRADE_2.0_EXPERIMENTAL.txt patcher/dist/
+          Get-FileHash patcher/dist/CPRB-Map-Patcher.exe -Algorithm SHA256 | Format-List | Out-File patcher/dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CPRB-2.0-experimental-patcher
+          path: patcher/dist/

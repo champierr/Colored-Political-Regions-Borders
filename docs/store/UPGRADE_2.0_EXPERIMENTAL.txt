@@ -1,0 +1,53 @@
+CPR&B 2.0 - EXPERIMENTAL TEST BUILD / DENEYSEL TEST SURUMU
+
+This build has not yet passed an in-game release check. Keep a copy of your
+savegame and test with a disposable mod copy first. It is not a Nexus release.
+
+UPGRADING FROM 1.x
+1. Close Warband and its launcher.
+2. Run the new CPRB-Map-Patcher.exe.
+3. Select the SAME mod and click Install / Update.
+4. The patcher prepares the update using copies, preserves the original mod
+   backups, and installs the runtime DLL automatically beside mb_warband.exe.
+5. If the game folder cannot be found, choose Game folder... once. You never
+   need to copy a DLL manually.
+
+Do not delete CPRB_backup or CPRB_runtime_backup. Do not manually remove the
+old patch before updating. A modified old patch or DLL makes the update stop
+instead of overwriting unknown changes. Follow the reported backup location.
+
+UNINSTALL
+Select the mod in the patcher and click Uninstall. Original mod files are
+restored. The shared DLL stays while another patched mod needs it; removing
+the last patched mod restores previous DLLs (or removes only the new ones).
+DLL backup history remains available in CPRB_runtime_backup.
+
+NEW RENDERER
+Every recognized center and actual faction owner is retained. The old
+320-center / 96-faction caps and the experimental 640-center / 62-owner
+fallback are removed. GPU memory, texture dimensions and exact numeric
+representation remain real limits. Unsupported hardware disables the overlay
+and records the problem in CPRB-runtime.log; it does not silently drop centers.
+
+TEST CHECKLIST
+Check Calradia (371 centers, 101 factions), a save with ownership changes,
+Ctrl+1 opacity, Ctrl+2 kingdom colors, zoom, sea/rivers, performance, Alt-Tab,
+and uninstall. Existing DLL modifications still need compatibility testing.
+
+SECURITY
+The runtime is a local D3DX wrapper, not process injection. No services,
+scheduled tasks, network connection, antivirus exclusions, or protection
+changes are installed. The EXE bundles the DLL. The bootloader is built from
+source and binaries have SHA-256 hashes. Signing and antivirus reputation
+are separate: no unsigned build can promise zero Defender/SmartScreen alerts.
+If security software reports a detection, stop and report it; do not disable
+protection or add an exclusion to make the test run.
+
+TURKCE
+Bu deneysel surum henuz oyun ici yayin testini gecmedi.
+Eski 1.x kullanicilari: Oyunu kapatin, yeni EXE'yi acin, ayni modu secip
+Install / Update'e basin. Elle kaldirma veya DLL kopyalama gerekmiyor.
+Oyun bulunamazsa Game folder... ile mb_warband.exe'nin klasorunu secin.
+Mevcut mod ve DLL dosyalari yedeklenir. Yedek klasorlerini silmeyin.
+Uninstall, baska yamali mod kalmadiginda eski DLL'leri de geri getirir.
+Kayit dosyanizi yedekleyerek once bir test modunda deneyin.

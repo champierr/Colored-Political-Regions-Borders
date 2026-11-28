@@ -1,5 +1,11 @@
 # Colored Political Regions & Borders (CPR&B)
 
+> **This branch is the experimental 2.0 dynamic renderer, not a tested release.**
+> The latest public download below is still 1.2.0. See
+> [upgrade and test instructions](docs/store/UPGRADE_2.0_EXPERIMENTAL.txt).
+> Existing 1.x users update through the new patcher's **Install / Update**;
+> the runtime DLL is installed automatically, with verified backups.
+
 ![Colored Political Regions & Borders](docs/images/cover.jpg)
 
 **[Download CPRB-Map-Patcher.exe](https://github.com/champierr/Colored-Political-Regions-Borders/releases/latest/download/CPRB-Map-Patcher.exe)**
@@ -56,7 +62,13 @@ Subscribe to **Colored Political Regions & Borders** on the Steam Workshop, or e
 
 ### Requirements and limits
 - DirectX 9 renderer (the launcher's default). OpenGL (Mac/Linux) and WSE2 are not supported.
-- Up to 320 towns, castles and villages and up to 96 factions per mod.
+- In this experimental branch, every recognized center and actual owner is retained.
+  The old 320-center / 96-faction caps are removed. GPU texture dimensions, memory,
+  exact graphics-format addressing and game-engine resources still apply. No centers
+  are silently dropped and no excess factions share a fallback palette entry.
+- Windows x86 Warband using `d3dx9_42.dll`; the patcher installs a local D3DX wrapper
+  next to `mb_warband.exe`. Its CPU effect parameters feed a dynamically sized GPU
+  texture. Existing DLLs are backed up; compatibility with other wrappers needs testing.
 - Centers are found by their usual ids: `p_town_*`, `p_castle_*`, `p_village_*`.
 - Mods with their own compiled shaders (`mb.fx`, `mb_2a.fxo`, `mb_2b.fxo`) keep them: the patcher swaps in
   only the four world map terrain techniques, so effects such as waving flags stay. Mods that ship shader
@@ -78,8 +90,9 @@ layer on top of it.
 
 1. The patcher appends a script, a per-frame trigger and the settings window to the mod's compiled files
    (`scripts.txt`, `simple_triggers.txt`, `presentations.txt`, `quick_strings.txt`). Every frame the script
-   sends the shaders the position and owner of every center, the colour of every faction and the opacity
-   with `set_shader_param_float4`. Nothing existing is renumbered. The opacity is kept in a slot of the
+   sends CPU-side effect parameters the position, actual owner and full RGB colour of every center,
+   followed by an epoch marking the complete frame. A D3DX wrapper uploads a float texture with a BVH;
+   those per-center parameters consume no pixel-shader constant registers. Nothing existing is renumbered. The opacity is kept in a slot of the
    player troop, so it travels with the savegame.
 2. The terrain pixel shader (`shaders/cprb_map.fxh`) finds the two nearest centers of every pixel, blends the
    owner's colour into the terrain by zoom level, and draws the border line and glow where two owners meet.
@@ -87,16 +100,19 @@ layer on top of it.
    replaces the bytecode of the world map terrain techniques with the CPR&B ones and adds their parameters.
 
 ## Building from source
-Needs Python 3.10+ and `fxc.exe` from the
-[TaleWorlds Warband shader kit](https://download.taleworlds.com/mb_warband_shaders.zip) in `shaders/`.
+Needs Python 3.10+ on Windows and `d3dcompiler_47.dll` (provided by current Windows).
+The old 2009 `fxc.exe` crashes on the dynamic shader; the build uses the system compiler.
+The x86 DLL build and native BVH tests are defined in `.github/workflows/dynamic-backend.yml`.
 
 | Command | Does |
 |---|---|
-| `python tools/build_shaders.py` | Compiles the shader variants (192, 256, 320 centers) into `patcher/shaders/` |
+| `python tools/build_shaders.py` | Compiles both dynamic effects into `patcher/shaders/dynamic/` |
 | `build_all.bat` | Builds Native from `src/` (Module System 1.171 ported to Python 3) and applies the patcher to it |
 | `python patcher/cprb_patcher.py info\|install\|uninstall <mod folder>` | Patcher from the command line |
 | `python tools/build_exe.py <python of the build environment>` | Builds `patcher/dist/CPRB-Map-Patcher.exe` (see below) |
 | `python tools/package_release.py` | Release files in `release/v<version>/` and the Nexus files in `release/nexus/` |
+| `python -m unittest discover -s tests -v` | Checks dynamic parameters and transactional install/update/uninstall |
+| `python tools/test_legacy_upgrade.py` | Checks migration from the actual historical 1.2.0 patcher |
 | `python tools/make_media.py` | Store images, tutorial video and icon from `docs/screens/` |
 
 Look and feel (fade distances, border width and colour, glow) are the `CPRB_*` values at the top of

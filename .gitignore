@@ -11,6 +11,7 @@ shaders/cprb_cells.fxh
 patcher/shaders/
 patcher/build/
 patcher/dist/
+patcher/runtime/
 patcher/build_log.txt
 __pycache__/
 *.pyc

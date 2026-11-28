@@ -29,7 +29,7 @@ from warband.header_operations import *
 from warband.header_triggers import *
 from warband.header_presentations import *
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 BUILD_STATUS = "experimental"
 SCRIPT_NAME = "cprb_update_map"
 HSL_SCRIPT = "cprb_hsl_to_rgb"
@@ -865,7 +865,8 @@ def configure_dynamic_effect(effect, num_centers):
     if name in names:
       raise PatchError("Existing shader already has dynamic center parameters; restore its backup first.")
     effect.add_param({"name": name, "type": fx_effect.PT_FLOAT, "class": fx_effect.PC_VECTOR,
-                      "dims": (1, 4), "flags": 0, "value": struct.pack("<4f", 0, 0, 0, 0)})
+                      "dims": effect.param_definition(names.index("cprbsize"))["dims"],
+                      "flags": 0, "value": struct.pack("<4f", 0, 0, 0, 0)})
 
 
 def prepare_shaders(mod):

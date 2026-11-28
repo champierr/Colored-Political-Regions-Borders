@@ -29,6 +29,12 @@ class DynamicTests(unittest.TestCase):
             loaded=fx_effect.Effect(effect.to_bytes())
             names=loaded.param_names()
             self.assertIn('cprbcenter1023',names)
+            reference=loaded.param_definition(names.index('cprbsize'))
+            for name in ('cprbcenter0','cprbcenter1023'):
+                center=loaded.param_definition(names.index(name))
+                self.assertEqual(center['dims'],reference['dims'])
+                self.assertEqual(center['class'],reference['class'])
+                self.assertEqual(center['type'],reference['type'])
             self.assertEqual(len([n for n in names if n.startswith('cprbcenter')]),1024)
             p=loaded.params[names.index('cprbcount')]
             self.assertEqual(struct.unpack_from('<f',loaded.data,p[1])[0],1024)

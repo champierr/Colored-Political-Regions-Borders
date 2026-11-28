@@ -85,7 +85,8 @@ def _recover(root):
         if data is None:
             if p.exists():p.unlink()
         else:
-            atomic(p,data)
+            if not p.exists() or p.read_bytes()!=data:
+                atomic(p,data)
     if journal['record'] is None:
         if (folder/'install.json').exists():(folder/'install.json').unlink()
     else:save(folder/'install.json',journal['record'])
@@ -128,7 +129,8 @@ def install(root,module,proxy,system_original):
             _transaction(root,{PROXY:proxy},record)
             return
         original=(root/PROXY).read_bytes() if (root/PROXY).exists() else Path(system_original).read_bytes()
-        if original==proxy:raise RuntimeError('CPRB DLL exists without its install record. Restore the backup first.')
+        if original==proxy or b'cprb_original_d3dx9_42' in original:
+            raise RuntimeError('CPRB DLL exists without its install record. Restore the backup first.')
         first=folder/'history'/uuid.uuid4().hex;first.mkdir(parents=True)
         backups={}
         for name in NAMES:

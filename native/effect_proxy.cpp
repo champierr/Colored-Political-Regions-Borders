@@ -74,7 +74,8 @@ void EffectProxy::prepare() {
       HRESULT hr=device_->CreateTexture(width,height,1,D3DUSAGE_DYNAMIC,D3DFMT_A32B32G32R32F,
                                        D3DPOOL_DEFAULT,&fresh,nullptr);
       if(FAILED(hr))throw std::runtime_error("Cannot allocate float map texture (unsupported format or memory)");
-      if(texture_)texture_->Release();texture_=fresh;width_=width;height_=height;
+      if(texture_)texture_->Release();
+      texture_=fresh;width_=width;height_=height;
     }
     D3DLOCKED_RECT locked{};
     if(FAILED(texture_->LockRect(0,&locked,nullptr,D3DLOCK_DISCARD)))
@@ -114,6 +115,7 @@ void EffectProxy::restore() {
   if(!bound_)return;
   device_->SetTexture(15,savedTexture_);
   for(size_t i=0;i<6;++i)device_->SetSamplerState(15,samplerStates[i],savedSampler_[i]);
-  if(savedTexture_)savedTexture_->Release();savedTexture_=nullptr;bound_=false;
+  if(savedTexture_)savedTexture_->Release();
+  savedTexture_=nullptr;bound_=false;
 }
 }

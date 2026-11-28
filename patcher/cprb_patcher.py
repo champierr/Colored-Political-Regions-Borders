@@ -30,6 +30,7 @@ from warband.header_triggers import *
 from warband.header_presentations import *
 
 VERSION = "2.0.0"
+BUILD_STATUS = "experimental"
 SCRIPT_NAME = "cprb_update_map"
 HSL_SCRIPT = "cprb_hsl_to_rgb"
 PRESENTATION_NAME = "cprb_settings"
@@ -211,8 +212,10 @@ def parameter_names(num_centers):
 
 
 def _coordinate(value):
+  if not math.isfinite(value):
+    raise PatchError("A center coordinate is not finite.")
   quantized = int(round(value * 4.0))
-  if not math.isfinite(value) or abs(quantized) > 16777215:
+  if abs(quantized) > 16777215:
     raise PatchError("A center coordinate cannot be represented exactly by the graphics format.")
   return quantized
 
@@ -665,7 +668,7 @@ def picker_presentation(kingdom, centers):
   load += _text(reg1, "@Your kingdom's colour", PICK_X0 + 15, PICK_Y1 - 28, 850, TITLE)
   load += [(try_begin),
              (eq, ":reopened", 0),
-             (faction_get_color, ":old", kingdom),
+             (faction_get_color, ":old", kingdom if kingdom is not None else 0),
              (troop_set_slot, player, SLOT_OLD_COLOUR, ":old"),
              (store_add, ":shown", ":old", 1),
              (troop_set_slot, player, SLOT_SHOWN_COLOUR, ":shown")] + _rgb_to_hsl_ops(":old") + [
@@ -817,7 +820,11 @@ def _remove_appended(mod, name, record):
                      % (name, os.path.join(mod.folder, BACKUP_DIR)))
   lines = lines[:record["lines_before"]]
   lines[record["count_line"]] = record["count_text"]
-  _write_lines(mod.path(name), lines)
+  original = os.path.join(mod.folder, BACKUP_DIR, name)
+  if os.path.isfile(original) and lines == _read_lines(original):
+    shutil.copy2(original, mod.path(name))
+  else:
+    _write_lines(mod.path(name), lines)
 
 
 # -------------------------------------------------------------------------------------------- shaders
@@ -1124,7 +1131,7 @@ def find_game_folders():
     vdf = os.path.join(root, "steamapps", "libraryfolders.vdf")
     libraries.append(os.path.join(root, "steamapps"))
     if os.path.isfile(vdf):
-      for path in re.findall(r'"path"\s+"([^"]+)"', open(vdf, encoding="utf-8", errors="ignore").read()):
+      for path in re.findall(r'"path"\s+"([^"]+)"', Path(vdf).read_text(encoding="utf-8", errors="ignore")):
         libraries.append(os.path.join(path.replace("\\\\", "\\"), "steamapps"))
   result = []
   for lib in libraries:

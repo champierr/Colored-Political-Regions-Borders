@@ -5,7 +5,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import cprb_patcher as cp
 
-TITLE = "CPR&B Map Patcher %s" % cp.VERSION
+TITLE = "CPR&B Map Patcher %s (%s)" % (cp.VERSION, cp.BUILD_STATUS)
 
 
 class App(tk.Tk):
@@ -114,6 +114,7 @@ class App(tk.Tk):
     folder = self.selected_folder()
     if not folder:
       return
+    self.install_opacity = self.opacity.get()
     self.install_button.configure(state="disabled")
     self.uninstall_button.configure(state="disabled")
 
@@ -142,7 +143,7 @@ class App(tk.Tk):
 
   # ------------------------------------------------------------------------------------------ actions
   def do_install(self, folder):
-    cp.install(folder, opacity=self.opacity.get(), log=self.log, game_folder=self.game_folder)
+    cp.install(folder, opacity=self.install_opacity, log=self.log, game_folder=self.game_folder)
 
   def do_uninstall(self, folder):
     cp.uninstall(folder, log=self.log)

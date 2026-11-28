@@ -2,6 +2,7 @@
 // original Microsoft DLL beside this file. No network, services or persistence.
 #include "effect_proxy.hpp"
 #include <cstdio>
+#include <cstring>
 
 static HMODULE selfModule=nullptr;
 static HMODULE original=nullptr;

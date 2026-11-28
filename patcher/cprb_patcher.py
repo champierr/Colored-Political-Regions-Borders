@@ -1,7 +1,7 @@
 """CPR&B Map Patcher: adds Colored Political Regions & Borders to an existing Mount & Blade Warband mod.
 
 The political map lives in the world map terrain shaders. They need the position and owner of every center
-and the colour of every faction each frame, so the patcher appends to the mod's compiled files:
+and the colour of every faction holding one each frame, so the patcher appends to the mod's compiled files:
   scripts.txt          script cprb_update_map: sends that data with set_shader_param_float4, keeps the
                        player's kingdom in the colour chosen in game, and opens the windows on Ctrl+1 and
                        Ctrl+2; script cprb_hsl_to_rgb for the colour picker
@@ -16,7 +16,9 @@ Originals are kept in <mod>/CPRB_backup and uninstalling removes exactly what wa
 
 Command line:  cprb_patcher.py info|install|uninstall <mod folder> [--opacity N]
 """
-import hashlib, json, os, re, shutil, sys
+import hashlib, json, math, os, re, shutil, struct, sys, tempfile
+from pathlib import Path
+import runtime_install
 
 if __package__ in (None, ""):
   sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -27,7 +29,7 @@ from warband.header_operations import *
 from warband.header_triggers import *
 from warband.header_presentations import *
 
-VERSION = "1.2.0"
+VERSION = "2.0.0"
 SCRIPT_NAME = "cprb_update_map"
 HSL_SCRIPT = "cprb_hsl_to_rgb"
 PRESENTATION_NAME = "cprb_settings"
@@ -37,8 +39,10 @@ BACKUP_DIR = "CPRB_backup"
 MANIFEST = "install.json"
 SHADER_FILES = ("mb_2a.fxo", "mb_2b.fxo")
 MODULE_SHADER = "mb.fx"      # a compiled (or source) effect the game prefers over mb_2a/2b.fxo
-MAX_FACTIONS = 96            # must match tools/build_shaders.py
 DEFAULT_OPACITY = 60         # percent, used until the player changes it in game
+
+# Center parameters stay in CPU effect storage; the bridge uploads a dynamically sized texture.
+SLOT_DATA_EPOCH = 7369
 
 # player troop slots used to keep the setting in the savegame and the window's overlay ids
 SLOT_OPACITY = 7319          # opacity percent + 1 (0: never set)
@@ -61,7 +65,6 @@ SLOT_REOPEN = 7364           # frames until a window closed to show the map open
 SLOT_REOPEN_WHICH = 7365     # that window: 1 settings, 2 kingdom colour; read and cleared when it opens
 SLOT_PRESSED = 7366          # the button slot the left mouse button went down on (0: none)
 SLOT_SHOWN_OPACITY, SLOT_SHOWN_COLOUR = 7367, 7368   # value + 1 the map was last drawn with
-
 # world map terrain techniques that carry the CPR&B code
 MAP_TECHNIQUES = [base + suffix for base in ("diffuse_map", "diffuse_map_bump", "map_mountain", "map_mountain_bump")
                   for suffix in ("", "_SHDW", "_SHDWNVIDIA")]
@@ -78,14 +81,10 @@ def resource_dir():
   return getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 
 
-def shader_variants():
-  base = os.path.join(resource_dir(), "shaders")
-  sizes = []
-  if os.path.isdir(base):
-    for name in os.listdir(base):
-      if name.isdigit() and all(os.path.isfile(os.path.join(base, name, f)) for f in SHADER_FILES):
-        sizes.append(int(name))
-  return sorted(sizes)
+def shader_dir():
+  """Folder of the CPR&B shaders built for this layout (tools/build_shaders.py), or None."""
+  folder = os.path.join(resource_dir(), "shaders", "dynamic")
+  return folder if all(os.path.isfile(os.path.join(folder, f)) for f in SHADER_FILES) else None
 
 
 def _tag(tag, index):
@@ -118,7 +117,7 @@ class ModInfo:
       if not os.path.isfile(self.path(name)):
         raise PatchError("Not a Warband mod folder (missing %s): %s" % (name, self.folder))
     self.name = self._module_name()
-    self.centers = self._centers()             # [(party index, x, y)]
+    self.centers = self._centers()             # [(party index, x, y, "town" | "castle" | "village")]
     self.num_factions = int(_read_lines(self.path("factions.txt"))[1].split()[0])
     self.factions = self._factions()           # {"fac_...": index}
     self.meshes = dict((line.split()[0], i) for i, line in enumerate(_read_lines(self.path("meshes.txt"))[1:])
@@ -139,8 +138,9 @@ class ModInfo:
     centers = []
     for line in _read_lines(self.path("parties.txt"))[2:]:
       tokens = line.split()
-      if len(tokens) > 15 and tokens[0] == "1" and CENTER_ID.match(tokens[3]):
-        centers.append((int(tokens[1]), float(tokens[14]), float(tokens[15])))
+      m = CENTER_ID.match(tokens[3]) if len(tokens) > 15 and tokens[0] == "1" else None
+      if m:
+        centers.append((int(tokens[1]), float(tokens[14]), float(tokens[15]), m.group(1)))
     return centers
 
   def _factions(self):
@@ -184,25 +184,18 @@ class ModInfo:
       result.append("The mod has no mesh_white_plane, which the CPR&B windows are drawn with.")
     if not self.centers:
       result.append("No towns, castles or villages found (party ids p_town_*, p_castle_*, p_village_*).")
-    if self.num_factions > MAX_FACTIONS:
-      result.append("The mod has %d factions; CPR&B supports up to %d." % (self.num_factions, MAX_FACTIONS))
-    variants = shader_variants()
-    if not variants:
+    if not shader_dir():
       result.append("The patcher's shader files are missing.")
-    elif len(self.centers) > variants[-1]:
-      result.append("The mod has %d centers; CPR&B supports up to %d." % (len(self.centers), variants[-1]))
     if not self.installed and self.shader_plan()[0] == "source":
       result.append("The mod ships its shaders as source code (mb.fx), which the patcher cannot merge with.")
     return result
-
-  def variant(self):
-    return min(v for v in shader_variants() if v >= len(self.centers))
 
   def summary(self):
     lines = ["Mod: %s" % self.name,
              "Folder: %s" % self.folder,
              "Centers: %d, factions: %d" % (len(self.centers), self.num_factions),
              "CPR&B installed: %s" % ("yes (version %s)" % self.installed["version"] if self.installed else "no")]
+    lines.append("Dynamic map data: all centers and actual owners; requires the bundled runtime DLL.")
     if not self.installed:
       plan, files = self.shader_plan()
       if plan == "merge":
@@ -213,14 +206,15 @@ class ModInfo:
 
 
 # ------------------------------------------------------------------------------------- added content
-def parameter_names(num_centers, num_factions):
-  return (["cprbp%d" % k for k in range((num_centers + 1) // 2)] +
-          ["cprbc%d" % k for k in range((num_factions + 3) // 4)] + ["cprbopacity", "cprbunit"])
+def parameter_names(num_centers):
+  return ["cprbcenter%d" % i for i in range(num_centers)] + ["cprbepoch", "cprbopacity", "cprbunit"]
 
 
-def _quantize(coordinate):
-  """Map coordinate -> shader units: round((c + 2048) * 4), kept away from the ends of the 14 bit range."""
-  return max(1, min(16382, int(round((coordinate + 2048.0) * 4.0))))
+def _coordinate(value):
+  quantized = int(round(value * 4.0))
+  if not math.isfinite(value) or abs(quantized) > 16777215:
+    raise PatchError("A center coordinate cannot be represented exactly by the graphics format.")
+  return quantized
 
 
 def kingdom_colour_ops(kingdom):
@@ -241,37 +235,23 @@ def kingdom_colour_ops(kingdom):
           (try_end)]
 
 
-def update_script_ops(centers, num_factions, default_opacity, kingdom):
-  """script cprb_update_map, run every frame."""
-  ops = kingdom_colour_ops(kingdom)          # first, so the shader gets the colour in the same frame
-  # centers, two per parameter: (owner * 16384 + xq, yq, owner * 16384 + xq, yq)
-  for k in range((len(centers) + 1) // 2):
-    values = []
-    for local, i in ((":owner_a", 2 * k), (":owner_b", 2 * k + 1)):
-      if i < len(centers):
-        party, x, y = centers[i]
-        ops += [(store_faction_of_party, local, _tag(tag_party, party)),
-                (val_mul, local, 16384),
-                (val_add, local, _quantize(x))]
-        values += [local, _quantize(y)]
-      else:
-        values += [0, 0]
-    ops.append((set_shader_param_float4, "@cprbp%d" % k) + tuple(values))
-  # faction colours, four per parameter: 7 bits per channel, red * 16384 + green * 128 + blue
-  for g in range((num_factions + 3) // 4):
-    for j in range(4):
-      f = 4 * g + j
-      slot = ":colour_%d" % j
-      if f < num_factions:
-        ops += [(faction_get_color, ":colour", f),
-                (store_div, ":red", ":colour", 0x20000), (val_mod, ":red", 128), (val_mul, ":red", 16384),
-                (store_div, ":green", ":colour", 0x200), (val_mod, ":green", 128), (val_mul, ":green", 128),
-                (store_div, ":blue", ":colour", 2), (val_mod, ":blue", 128),
-                (val_add, ":red", ":green"), (val_add, ":red", ":blue"),
-                (assign, slot, ":red")]
-      else:
-        ops.append((assign, slot, 0))
-    ops.append((set_shader_param_float4, "@cprbc%d" % g, ":colour_0", ":colour_1", ":colour_2", ":colour_3"))
+def update_script_ops(centers, default_opacity, kingdom):
+  """Send every center to CPU-side effect parameters, then commit the complete frame."""
+  ops = kingdom_colour_ops(kingdom)
+  ops += [(assign, ":fixed", 1), (convert_to_fixed_point, ":fixed"),
+          (set_fixed_point_multiplier, 1)]
+  for i, center in enumerate(centers):
+    party, x, y = center[:3]
+    ops += [(store_faction_of_party, ":owner", _tag(tag_party, party)),
+            (val_max, ":owner", 0),
+            (faction_get_color, ":rgb", ":owner"),
+            (val_and, ":rgb", 0xFFFFFF),
+            (set_shader_param_float4, "@cprbcenter%d" % i,
+             _coordinate(x), _coordinate(y), ":owner", ":rgb")]
+  ops += [(troop_get_slot, ":epoch", "trp_player", SLOT_DATA_EPOCH),
+          (val_mod, ":epoch", 8388607), (val_add, ":epoch", 1),
+          (troop_set_slot, "trp_player", SLOT_DATA_EPOCH, ":epoch"),
+          (set_shader_param_float, "@cprbepoch", ":epoch")]
   # opacity in percent: the one shown in the settings window, or else the saved one (player troop slots,
   # stored + 1 so 0 means not set), or else the default
   ops += [(troop_get_slot, ":opacity", "trp_player", SLOT_OPACITY_PREVIEW),
@@ -285,7 +265,8 @@ def update_script_ops(centers, num_factions, default_opacity, kingdom):
           (try_end),
           (val_sub, ":opacity", 1),
           (set_shader_param_float, "@cprbopacity", ":opacity"),
-          (set_shader_param_float, "@cprbunit", 1)]
+          (set_shader_param_float, "@cprbunit", 1),
+          (set_fixed_point_multiplier, ":fixed")]
   # Ctrl+1 opens the settings window, Ctrl+2 the kingdom colour picker
   for key, name in ((key_1, PRESENTATION_NAME), (key_2, PICKER_NAME)):
     ops += [(try_begin),
@@ -554,7 +535,7 @@ BAR_CELLS = 15
 
 def _center_ranges(centers):
   """Runs of consecutive party ids among the centers, as (first, last + 1)."""
-  ids = sorted(party for party, _, _ in centers)
+  ids = sorted(c[0] for c in centers)
   runs = []
   for party in ids:
     if runs and runs[-1][1] == party:
@@ -863,31 +844,47 @@ def merge_map_shaders(target, ours):
   return swapped
 
 
-def prepare_shaders(mod, variant):
-  """(plan, {file name: new contents}) without touching the mod: the CPR&B shaders to add, or the mod's
-  own compiled shaders with the CPR&B world map terrain techniques swapped in."""
+def configure_dynamic_effect(effect, num_centers):
+  names = effect.param_names()
+  if "cprbcount" not in names or "cprbsize" not in names:
+    raise PatchError("Wrong shader build: dynamic backend parameters are missing.")
+  if num_centers > 16777215:
+    raise PatchError("Center count exceeds the graphics format's exact integer range.")
+  index = names.index("cprbcount")
+  value = effect.params[index][1]
+  effect.data[value:value + 4] = struct.pack("<f", num_centers)
+  for i in range(num_centers):
+    name = "cprbcenter%d" % i
+    if name in names:
+      raise PatchError("Existing shader already has dynamic center parameters; restore its backup first.")
+    effect.add_param({"name": name, "type": fx_effect.PT_FLOAT, "class": fx_effect.PC_VECTOR,
+                      "dims": (1, 4), "flags": 0, "value": struct.pack("<4f", 0, 0, 0, 0)})
+
+
+def prepare_shaders(mod):
+  """Prepare complete effects in memory before any installation changes."""
   plan, files = mod.shader_plan()
-  source = os.path.join(resource_dir(), "shaders", str(variant))
+  source = shader_dir()
   result = {}
   for name in files:
-    if plan == "add":
-      with open(os.path.join(source, name), "rb") as f:
-        result[name] = f.read()
-    else:
+    ours = fx_effect.load(os.path.join(source, "mb_2b.fxo" if name == "mb_2b.fxo" else "mb_2a.fxo"))
+    if plan == "merge":
       target = fx_effect.load(mod.path(name))
-      ours = fx_effect.load(os.path.join(source, "mb_2b.fxo" if name == "mb_2b.fxo" else "mb_2a.fxo"))
       merge_map_shaders(target, ours)
-      result[name] = target.to_bytes()
-      fx_effect.Effect(result[name])                # must read back
+    else:
+      target = ours
+    configure_dynamic_effect(target, len(mod.centers))
+    result[name] = target.to_bytes()
+    fx_effect.Effect(result[name])
   return plan, result
 
 
 # ---------------------------------------------------------------------------------- install/uninstall
-def install(folder, opacity=DEFAULT_OPACITY, log=print):
+def _install_files(folder, opacity=DEFAULT_OPACITY, log=print):
   mod = ModInfo(folder)
   if mod.installed:
     log("Removing the previous CPR&B install first.")
-    uninstall(folder, log=log)
+    _uninstall_files(folder, log=log)
     mod = ModInfo(folder)
   problems = mod.problems()
   if problems:
@@ -924,10 +921,10 @@ def install(folder, opacity=DEFAULT_OPACITY, log=print):
     raise PatchError("Unknown identifier %s" % symbol)
 
   # shader parameter names first, in a fixed order
-  for name in parameter_names(len(mod.centers), mod.num_factions):
+  for name in parameter_names(len(mod.centers)):
     resolve("@" + name)
   scripts.append(["%s -1" % SCRIPT_NAME,
-                  compile_block(update_script_ops(mod.centers, mod.num_factions, opacity, kingdom), resolve)])
+                  compile_block(update_script_ops(mod.centers, opacity, kingdom), resolve)])
   scripts.append(["%s -1" % HSL_SCRIPT, compile_block(hsl_script_ops(), resolve)])
   triggers.append(["%f %s" % (0.0, compile_block([(call_script, "script_" + SCRIPT_NAME)], resolve))])
   for name, (flags, mesh, presentation_triggers) in ((PRESENTATION_NAME, settings_presentation(opacity)),
@@ -936,14 +933,13 @@ def install(folder, opacity=DEFAULT_OPACITY, log=print):
     block += ["%f %s" % (interval, compile_block(ops, resolve)) for interval, ops in presentation_triggers]
     presentations.append(block + ["", ""])
 
-  variant = mod.variant()
-  plan, shaders = prepare_shaders(mod, variant)
+  plan, shaders = prepare_shaders(mod)
 
   backup = os.path.join(mod.folder, BACKUP_DIR)
   os.makedirs(backup, exist_ok=True)
   for name in list(texts) + (list(shaders) if plan == "merge" else []):
     shutil.copy2(mod.path(name), os.path.join(backup, name))
-  manifest = {"version": VERSION, "shader_variant": variant, "opacity": opacity,
+  manifest = {"version": VERSION, "shader_variant": "dynamic", "opacity": opacity,
               "files": dict((name, appender.save()) for name, appender in texts.items()),
               "shaders_added": list(shaders) if plan == "add" else [],
               "shaders_merged": list(shaders) if plan == "merge" else []}
@@ -954,8 +950,8 @@ def install(folder, opacity=DEFAULT_OPACITY, log=print):
     log("Patched only the world map part of the mod's own shaders (%s)." % ", ".join(shaders))
   with open(os.path.join(backup, MANIFEST), "w") as f:
     json.dump(manifest, f, indent=2)
-  log("Installed CPR&B %s into %s: %d centers, %d factions, shader size %d, default opacity %d%%."
-      % (VERSION, mod.name, len(mod.centers), mod.num_factions, variant, opacity))
+  log("Installed CPR&B %s into %s: %d centers, %d factions, default opacity %d%%."
+      % (VERSION, mod.name, len(mod.centers), mod.num_factions, opacity))
   return manifest
 
 
@@ -986,7 +982,7 @@ def _uninstall_v1(mod, m, backup):
       os.remove(mod.path(name))
 
 
-def uninstall(folder, log=print):
+def _uninstall_files(folder, log=print):
   mod = ModInfo(folder)
   m = mod.installed
   if not m:
@@ -1008,6 +1004,100 @@ def uninstall(folder, log=print):
         os.remove(mod.path(name))
   shutil.rmtree(backup)
   log("Removed CPR&B from %s." % mod.name)
+
+
+# -------------------------------------------------------------------------------- coordinated installer
+
+def _game_for_mod(folder, explicit=None):
+  if explicit:
+    candidates = [os.path.abspath(explicit)]
+  else:
+    candidates = []
+    parent = Path(folder).resolve()
+    for ancestor in parent.parents:
+      if (ancestor / "mb_warband.exe").is_file():
+        candidates.append(str(ancestor))
+        break
+    for game, workshop in find_game_folders():
+      path = Path(folder).resolve()
+      if path.is_relative_to(Path(game).resolve()) or path.is_relative_to(Path(workshop).resolve()):
+        candidates.append(game)
+    candidates = list(dict.fromkeys(candidates))
+  if len(candidates) != 1 or not os.path.isfile(os.path.join(candidates[0], "mb_warband.exe")):
+    raise PatchError("Cannot determine the Warband game folder. Select it with Game folder... "
+                     "or pass --game-folder on the command line.")
+  return candidates[0]
+
+
+def _module_files(folder):
+  root = Path(folder)
+  names = set(ModInfo.REQUIRED) | set(SHADER_FILES) | {MODULE_SHADER}
+  backup = root / BACKUP_DIR
+  if backup.exists():
+    names.update(str(p.relative_to(root)) for p in backup.rglob("*") if p.is_file())
+  return {name: (root / name).read_bytes() for name in names if (root / name).is_file()}
+
+
+def _restore_module(folder, desired):
+  root = Path(folder)
+  present = _module_files(folder)
+  for name, data in desired.items():
+    if present.get(name) != data:
+      runtime_install.atomic(root / name, data)
+  for name in present.keys() - desired.keys():
+    (root / name).unlink()
+  backup = root / BACKUP_DIR
+  if backup.exists() and not any(backup.iterdir()):
+    backup.rmdir()
+
+
+def install(folder, opacity=DEFAULT_OPACITY, log=print, game_folder=None):
+  folder = os.path.abspath(folder)
+  mod = ModInfo(folder)
+  game = _game_for_mod(folder, game_folder)
+  proxy = Path(resource_dir()) / "runtime" / runtime_install.PROXY
+  if not proxy.is_file():
+    raise PatchError("The bundled runtime DLL is missing. Use a complete CPRB 2.0 build.")
+  windows = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+  system = windows / ("SysWOW64" if (windows / "SysWOW64").exists() else "System32") / runtime_install.PROXY
+  before = _module_files(folder)
+  # Build and validate using copies. Updating never uninstalls the working version first.
+  with tempfile.TemporaryDirectory(prefix="cprb-stage-") as stage:
+    _restore_module(stage, before)
+    manifest = _install_files(stage, opacity=opacity, log=lambda _: None)
+    manifest["runtime_game_folder"] = game
+    runtime_install.save(Path(stage) / BACKUP_DIR / MANIFEST, manifest)
+    after = _module_files(stage)
+  try:
+    _restore_module(folder, after)
+    runtime_install.install(game, folder, proxy, system)
+  except BaseException as error:
+    _restore_module(folder, before)
+    raise PatchError("Install failed and the mod files were restored: %s" % error) from error
+  log("Installed CPRB %s: all %d centers, %d factions. Runtime installed automatically in %s."
+      % (VERSION, len(mod.centers), mod.num_factions, game))
+  return manifest
+
+
+def uninstall(folder, log=print):
+  folder = os.path.abspath(folder)
+  mod = ModInfo(folder)
+  if not mod.installed:
+    raise PatchError("CPR&B is not installed in this mod.")
+  game = mod.installed.get("runtime_game_folder")
+  before = _module_files(folder)
+  with tempfile.TemporaryDirectory(prefix="cprb-remove-") as stage:
+    _restore_module(stage, before)
+    _uninstall_files(stage, log=lambda _: None)
+    after = _module_files(stage)
+  try:
+    _restore_module(folder, after)
+    if game:
+      runtime_install.uninstall(game, folder)
+  except BaseException as error:
+    _restore_module(folder, before)
+    raise PatchError("Uninstall stopped; mod files restored and DLL backups retained: %s" % error) from error
+  log("Removed CPRB from %s. Shared runtime is kept only while other patched mods use it." % mod.name)
 
 
 # ---------------------------------------------------------------------------------------- finding mods
@@ -1073,7 +1163,8 @@ def main(argv):
       print(ModInfo(argv[2]).summary())
     elif argv[1] == "install":
       opacity = int(argv[argv.index("--opacity") + 1]) if "--opacity" in argv else DEFAULT_OPACITY
-      install(argv[2], opacity=opacity)
+      game = argv[argv.index("--game-folder") + 1] if "--game-folder" in argv else None
+      install(argv[2], opacity=opacity, game_folder=game)
     else:
       uninstall(argv[2])
   except PatchError as e:

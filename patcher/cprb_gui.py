@@ -19,6 +19,7 @@ class App(tk.Tk):
     self.geometry("760x560")
     self.minsize(620, 420)
     self.mods = []
+    self.game_folder = None
 
     top = ttk.Frame(self, padding=10)
     top.pack(fill="x")
@@ -33,6 +34,7 @@ class App(tk.Tk):
     self.combo.bind("<<ComboboxSelected>>", lambda e: self.show_info())
     ttk.Button(pick, text="Browse...", command=self.browse).pack(side="left", padx=(6, 0))
     ttk.Button(pick, text="Refresh", command=self.refresh).pack(side="left", padx=(6, 0))
+    ttk.Button(pick, text="Game folder...", command=self.browse_game).pack(side="left", padx=(6, 0))
 
     self.info = tk.Text(self, height=14, wrap="word", font=("Consolas", 10), relief="flat", background="#f6f6f6")
     self.info.pack(fill="both", expand=True, padx=10, pady=10)
@@ -90,6 +92,15 @@ class App(tk.Tk):
     if folder:
       self.refresh(select=os.path.normpath(folder))
 
+  def browse_game(self):
+    folder = filedialog.askdirectory(title="Warband game folder (contains mb_warband.exe)")
+    if folder:
+      if not os.path.isfile(os.path.join(folder, "mb_warband.exe")):
+        messagebox.showerror(TITLE, "Select the folder containing mb_warband.exe.")
+        return
+      self.game_folder = folder
+      self.write("Runtime DLL installation folder: " + folder)
+
   def show_info(self):
     folder = self.selected_folder()
     if not folder:
@@ -110,9 +121,9 @@ class App(tk.Tk):
       try:
         action(folder)
       except cp.PatchError as e:
-        self.after(0, lambda: messagebox.showerror(TITLE, str(e)))
+        self.after(0, lambda message=str(e): messagebox.showerror(TITLE, message))
       except Exception as e:  # keep the window alive and show what happened
-        self.after(0, lambda: messagebox.showerror(TITLE, "Unexpected error: %r" % e))
+        self.after(0, lambda message=repr(e): messagebox.showerror(TITLE, "Unexpected error: " + message))
       finally:
         self.after(0, self.finish)
 
@@ -131,7 +142,7 @@ class App(tk.Tk):
 
   # ------------------------------------------------------------------------------------------ actions
   def do_install(self, folder):
-    cp.install(folder, opacity=self.opacity.get(), log=self.log)
+    cp.install(folder, opacity=self.opacity.get(), log=self.log, game_folder=self.game_folder)
 
   def do_uninstall(self, folder):
     cp.uninstall(folder, log=self.log)

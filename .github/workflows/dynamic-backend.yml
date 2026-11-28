@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test patcher and transactional backups
+        run: python3 -m unittest discover -s tests -v
       - name: Test BVH against exhaustive search
         run: |
           g++ -std=c++17 -Wall -Wextra -O2 native/test_map_data.cpp -o /tmp/test-map

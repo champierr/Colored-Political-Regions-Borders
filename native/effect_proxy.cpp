@@ -1,5 +1,6 @@
 #include "effect_proxy.hpp"
 #include <cstring>
+#include <cstdio>
 
 namespace cprb {
 static const D3DSAMPLERSTATETYPE samplerStates[]={D3DSAMP_ADDRESSU,D3DSAMP_ADDRESSV,
@@ -39,7 +40,8 @@ HRESULT EffectProxy::QueryInterface(REFIID iid,void** out) {
   *out=nullptr;return E_NOINTERFACE;
 }
 void EffectProxy::invalidate(const char* message) {
-  log(message);valid_=false;
+  if(lastError_!=message) { log(message);lastError_=message; }
+  valid_=false;
   D3DXVECTOR4 v(0,0,0,0);real_->SetVector(size_,&v);
 }
 void EffectProxy::prepare() {
@@ -47,13 +49,31 @@ void EffectProxy::prepare() {
     float epoch=0;
     if(FAILED(real_->GetFloat(epoch_,&epoch))||epoch<=0)return;
     if(epoch!=lastEpoch_) {
+      // An invalid frame must not be retried for every draw call.
+      lastEpoch_=epoch;
+      float unit=0;
+      auto unitHandle=real_->GetParameterByName(nullptr,"cprbunit");
+      if(!unitHandle || FAILED(real_->GetFloat(unitHandle,&unit)) || !std::isfinite(unit) || unit<=0)
+        throw std::runtime_error("Invalid shader unit; waiting for a complete frame");
       std::vector<Center> input;input.reserve(handles_.size());
       for(auto h:handles_) {
         D3DXVECTOR4 c;
-        if(FAILED(real_->GetVector(h,&c))||!std::isfinite(c.x)||!std::isfinite(c.y)||
-           !integral(c.z,0,16777215)||!integral(c.w,0,16777215))
-          throw std::runtime_error("Incomplete or invalid center data; overlay disabled");
-        input.push_back({c.x*.25f,c.y*.25f,uint32_t(c.z),uint32_t(c.w)});
+        if(FAILED(real_->GetVector(h,&c)))
+          throw std::runtime_error("Cannot read center parameter");
+        // Warband may scale shader values independently of the script multiplier.
+        // The old renderer already used cprbunit to undo this conversion.
+        double owner=double(c.z)/unit,rgb=double(c.w)/unit;
+        float x=c.x/unit,y=c.y/unit;
+        if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(owner)||!std::isfinite(rgb)||
+           owner<-.01||owner>16777215.01||rgb<-1.0||rgb>16777216.0||
+           std::abs(owner-std::round(owner))>.01) {
+          char message[256];
+          std::snprintf(message,sizeof(message),"Invalid center %lu: raw=(%.9g,%.9g,%.9g,%.9g), unit=%.9g",
+              static_cast<unsigned long>(input.size()),c.x,c.y,c.z,c.w,unit);
+          throw std::runtime_error(message);
+        }
+        input.push_back({x*.25f,y*.25f,uint32_t(std::round(owner)),
+            uint32_t(std::max(0.0,std::min(16777215.0,std::round(rgb))))});
       }
       dirty_=map_.update(input)||dirty_||!valid_;
       lastEpoch_=epoch;
@@ -91,7 +111,7 @@ void EffectProxy::prepare() {
     texture_->UnlockRect(0);
     D3DXVECTOR4 size(float(width_),float(height_),float(map_.nodes.size()),1.f);
     if(FAILED(real_->SetVector(size_,&size)))throw std::runtime_error("Cannot set texture dimensions");
-    dirty_=false;valid_=true;
+    dirty_=false;valid_=true;lastError_.clear();
   }catch(const std::exception& e){dirty_=false;invalidate(e.what());}
   catch(...){dirty_=false;invalidate("Unexpected error preparing map data");}
 }

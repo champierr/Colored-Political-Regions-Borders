@@ -16,6 +16,7 @@ class EffectProxy final : public ID3DXEffect {
   DWORD savedSampler_[6]{};
   bool bound_=false, valid_=false, dirty_=false;
   float lastEpoch_=0;
+  std::string lastError_;
   UINT width_=0,height_=0;
   D3DXHANDLE epoch_,size_;
   std::vector<D3DXHANDLE> handles_;
